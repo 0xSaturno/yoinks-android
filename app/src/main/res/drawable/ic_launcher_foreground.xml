@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Faithful block-art 'Y' from Yoinks logo: left/right shaded arms + solid center stem -->
+    <path
+        android:fillColor="#B8B8C0"
+        android:pathData="M30,28h14v24h-14z" />
+    <path
+        android:fillColor="#B8B8C0"
+        android:pathData="M64,28h14v24h-14z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,52h48v12h-48z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M47,52h14v28h-14z" />
+</vector>

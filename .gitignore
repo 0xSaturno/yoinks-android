@@ -1,5 +1,25 @@
-node_modules/
-dist/
-*.log
+# Built application files
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+app/.cxx/
+
+# Local configuration & signing keys
+local.properties
+*.jks
+*.keystore
+
+# IDE & OS
+*.iml
+.idea/
 .DS_Store
-.claude/
+Thumbs.db

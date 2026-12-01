@@ -1,96 +1,41 @@
-# yoinks
+# Yoinks for Android
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-  <img src="assets/logo-light.svg" alt="yoinks" width="288">
-</picture>
+**yoink any video, image, or gif on Android. paste. yoink. done.**
 
-yoink any video. paste. yoink. done.
+A native Kotlin + Jetpack Compose Android port faithful to the minimalist terminal UI of [pablostanley/yoinks](https://github.com/pablostanley/yoinks) — 100% on-device with no ads, no popups, and no remote servers.
 
-Download videos from YouTube, X/Twitter, Instagram, Threads, TikTok and
-1,800+ other sites — right from your terminal. Paste a url, pick a
-resolution (or audio-only mp3), done. No popups, no fake download buttons,
-no sketchy redirects.
+## Features
 
-<img src="assets/home.png" alt="yoinks home screen — paste a link and hit yoink" width="100%">
+* **Faithful Yoinks TUI:** Animated pixel/block-art `YOINKS` logo (flicker-in intro + diagonal shimmer sweep), monospace typography, framed `╭─ Paste a link ───` input with fused `yoink` button, `╭─ Download ───╮` picker, braille spinner, block progress bar, and live `auto` / `light` / `dark` theme cycling (`^t`).
+* **On-Device Video & Audio Engine:** Powered by [`youtubedl-android`](https://github.com/junkfood02/youtubedl-android) (`yt-dlp` + bundled Python + `FFmpeg`) supporting YouTube, X/Twitter, Instagram, Threads, TikTok, Reddit, Vimeo, Twitch, and 1,800+ sites. Supports deduplicated MP4 resolutions, `♪ audio only · mp3`, `▣ thumbnail · jpg`, and in-app `yt-dlp` updates.
+* **Image & Carousel Downloads (Anonymous):**
+  * **Instagram:** Single photos, full multi-slide carousels (`▣ all images (N)` + individual slides), `/share/...` short links, and Reels — works anonymously out of the box, with an optional local-only Instagram WebView session for private posts.
+  * **X / Twitter, Reddit, Threads, & Direct Links:** Multi-photo tweets, Reddit galleries, Threads posts, direct image links, and OpenGraph fallback.
+* **Smart X / Twitter GIF Conversion + LossyGIF:** Automatically detects Twitter/X GIF posts, converts them on-device via bundled `FFmpeg` (`palettegen` / `paletteuse`, `-loop 0`), and compresses them with natively compiled [`kornelski/giflossy`](https://github.com/kornelski/giflossy) (`-O3 --lossy=20`) into real looping `.gif` files.
+* **Android-Native Integration:**
+  * **Share Sheet (`ACTION_SEND`):** Share links directly from Instagram, X, YouTube, TikTok, Reddit, or Chrome into Yoinks.
+  * **Clipboard auto-detect** & persistent local link history.
+  * **MediaStore output:** Images & GIFs save directly to `Pictures/Yoinks/` (immediately visible in Gallery); videos & MP3s save to `Downloads/Yoinks/`.
 
-## Install
+## Building from Source
 
-```sh
-npm install -g yoinks
+### Prerequisites
+* JDK 17
+* Android SDK Platform 36 (`compileSdk = 36`, `minSdk = 26`)
+* Android NDK `28.2.13676358` & CMake `3.31.6` (for building `libgiflossy.so`)
+
+### Build & Test
+```bash
+./gradlew testDebugUnitTest assembleDebug
 ```
 
-Or try it without installing anything:
-
-```sh
-npx yoinks
+The built APK is written to:
+```text
+app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Requires Node 18+. Everything else (yt-dlp, ffmpeg) is fetched or bundled
-automatically.
+## Credits & Licenses
 
-## Usage
-
-```sh
-$ yoinks https://youtu.be/dQw4w9WgXcQ    # straight to the format picker
-$ yoinks                                 # prompts for a url
-$ yoinks --theme light                   # force the light palette
-```
-
-yoinks takes over the terminal (full-screen, centered — and restores your
-scrollback on exit). Pick a format with ↑/↓ (or j/k, or number keys) and
-hit enter. `esc` goes back, `^c` quits. Or just use the mouse — the yoink
-button, the format list and the footer hints are all clickable, and
-clicking the logo takes you back home. Files are saved to `~/Downloads`,
-and the file path is printed to your terminal when you're done.
-
-The default `auto` theme uses your terminal's own foreground and background,
-so it follows light and dark terminal themes without guessing. Press `^t` or
-click the theme control in the footer to cycle through `auto`, `light`, and
-`dark` for the current session. Use `--theme auto`, `--theme light`, or
-`--theme dark` to choose the starting theme for one launch.
-
-<img src="assets/download-options.png" alt="yoinks format picker — resolutions with estimated file sizes, plus audio-only mp3" width="100%">
-
-## How it works
-
-- Powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp). On first run,
-  yoinks downloads the standalone yt-dlp binary to `~/.yoinks/bin` —
-  no Python required. If you already have yt-dlp installed, it uses yours.
-- ffmpeg (needed for merging high-res streams and mp3 extraction) is found
-  on your PATH, with `ffmpeg-static` as a bundled fallback.
-- The UI is [Ink](https://github.com/vadimdemedes/ink) — React for the
-  terminal.
-
-## Development
-
-```sh
-npm install
-npm run build        # bundle to dist/ with tsup
-npm run dev          # rebuild on change
-node dist/cli.js <url>
-npm run typecheck
-```
-
-To try it as a global command without publishing: `npm link`, then run
-`yoinks` anywhere.
-
-## Roadmap
-
-- [ ] `--best` / `--mp3` flags to skip the picker (scriptable mode)
-- [ ] `-o <dir>` to choose the output folder
-- [ ] Playlist / thread-with-multiple-videos support
-- [ ] Clipboard detection: launch bare and auto-suggest the url you copied
-- [ ] Self-update for the bundled yt-dlp binary (`yt-dlp -U`)
-- [x] Publish to npm (`npm i -g yoinks` / `npx yoinks`)
-- [ ] `curl yoinks.sh | sh` installer
-
-## A note on fair use
-
-yoinks is a personal-archiving tool. Downloading content may violate a
-platform's terms of service — only download what you have the right to
-keep, and be excellent to creators.
-
-## License
-
-[MIT](LICENSE)
+* Inspired by [pablostanley/yoinks](https://github.com/pablostanley/yoinks) (MIT License)
+* On-device `yt-dlp` + `FFmpeg` powered by [junkfood02/youtubedl-android](https://github.com/junkfood02/youtubedl-android)
+* Lossy GIF compression powered by [kornelski/giflossy](https://github.com/kornelski/giflossy) (GPLv2 — see `app/src/main/cpp/giflossy/COPYING`)
