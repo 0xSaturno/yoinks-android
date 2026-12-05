@@ -177,40 +177,109 @@ class ImageExtractor(
     // Instagram (SnapInsta-style multi-strategy on-device extractor)
     // -------------------------------------------------------------------------
 
+    internal data class InstagramStoryRef(
+        val username: String,
+        val storyId: String?,
+    )
+
+    internal fun extractInstagramStoryRef(url: String): InstagramStoryRef? {
+        val regex = Regex(
+            """(?:instagram\.com|instagr\.am)/stories/([A-Za-z0-9._]+)(?:/(\d+))?""",
+            RegexOption.IGNORE_CASE,
+        )
+        val match = regex.find(url) ?: return null
+        val user = match.groupValues[1]
+        if (user.equals("highlights", ignoreCase = true)) return null
+        val id = match.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
+        return InstagramStoryRef(username = user, storyId = id)
+    }
+
+    internal fun isInstagramReelUrl(url: String): Boolean =
+        Regex("""(?:instagram\.com|instagr\.am)/(?:[^/]+/)?(?:reel|reels|tv)/""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(url)
+
     internal fun extractInstagramShortcode(url: String): String? {
         val regex = Regex("""(?:instagram\.com|instagr\.am)/(?:[^/]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
         return regex.find(url)?.groupValues?.getOrNull(1)
     }
 
+    internal fun shortcodeToMediaId(shortcode: String): Long? {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        var id = 0L
+        for (ch in shortcode) {
+            val idx = alphabet.indexOf(ch)
+            if (idx < 0) return null
+            id = id * 64L + idx
+        }
+        return id
+    }
+
     private fun extractInstagram(url: String, cookie: String?): ImageExtractionResult {
+        // 0. Instagram Stories (`/stories/{username}/{storyId}` or `/stories/{username}/`)
+        val storyRef = extractInstagramStoryRef(url)
+        if (storyRef != null) {
+            return extractInstagramStory(storyRef, cookie)
+        }
+
         // Resolve modern Instagram /share/... short links before extracting the shortcode
         val resolvedUrl = if (extractInstagramShortcode(url) != null) {
             url
         } else {
             resolveFinalUrl(url, userAgent = EMBED_UA)
         }
-        val shortcode = extractInstagramShortcode(resolvedUrl)
-            ?: return extractOpenGraph(resolvedUrl, cookie, userAgent = BOT_SSR_UA)
 
-        // Strategy 1: Server-rendered Embed Captioned page (works 100% anonymously for
+        // Check if a /share/... link redirected to a story
+        extractInstagramStoryRef(resolvedUrl)?.let { return extractInstagramStory(it, cookie) }
+
+        val isReel = isInstagramReelUrl(url) || isInstagramReelUrl(resolvedUrl)
+        val shortcode = extractInstagramShortcode(resolvedUrl)
+            ?: return if (isReel) {
+                ImageExtractionResult()
+            } else {
+                extractOpenGraph(resolvedUrl, cookie, userAgent = BOT_SSR_UA)
+            }
+
+        // Strategy 1: Authenticated v1 media info API (most reliable when user has a local session,
+        // returns full-res video_versions for Reels AND full carousels/photos!)
+        if (!cookie.isNullOrBlank()) {
+            val mediaId = shortcodeToMediaId(shortcode)
+            if (mediaId != null) {
+                val apiResult = tryInstagramV1MediaInfo(mediaId.toString(), cookie, isStory = false)
+                if (apiResult != null && (apiResult.directVideos.isNotEmpty() || (!isReel && apiResult.images.isNotEmpty()))) {
+                    return apiResult
+                }
+            }
+        }
+
+        // Strategy 2: Server-rendered Embed Captioned page (works 100% anonymously for
         // single photos, full multi-slide carousels via contextJSON, and video slides!)
-        val embedResult = tryInstagramEmbed(shortcode, cookie)
-        if (embedResult != null && (embedResult.images.isNotEmpty() || embedResult.directVideos.isNotEmpty())) {
+        // For Reels: ONLY accept if an actual video URL was found — never return a play-button thumbnail!
+        val embedResult = tryInstagramEmbed(shortcode, cookie, expectVideo = isReel)
+        if (embedResult != null && (embedResult.directVideos.isNotEmpty() || (!isReel && embedResult.images.isNotEmpty()))) {
             return embedResult
         }
 
-        // Strategy 2: Bot SSR page fetch (returns og:image, og:video, og:title anonymously)
-        val ssrResult = tryInstagramSsrPage(shortcode, cookie)
-        if (ssrResult != null && (ssrResult.images.isNotEmpty() || ssrResult.directVideos.isNotEmpty())) {
+        // Strategy 3: Bot SSR page fetch (returns og:image, og:video, og:title anonymously)
+        // For Reels: only accept if an actual video (`directVideos`) was found!
+        val ssrResult = tryInstagramSsrPage(shortcode, cookie, expectVideo = isReel)
+        if (ssrResult != null && (ssrResult.directVideos.isNotEmpty() || (!isReel && ssrResult.images.isNotEmpty()))) {
             return ssrResult
         }
 
-        // Strategy 3: Authenticated GraphQL (useful for private accounts when user opted into a local session)
+        // Strategy 4: Authenticated GraphQL fallback
         if (!cookie.isNullOrBlank()) {
             val graphqlResult = tryInstagramGraphQl(shortcode, cookie)
-            if (graphqlResult != null && (graphqlResult.images.isNotEmpty() || graphqlResult.directVideos.isNotEmpty())) {
+            if (graphqlResult != null && (graphqlResult.directVideos.isNotEmpty() || (!isReel && graphqlResult.images.isNotEmpty()))) {
                 return graphqlResult
             }
+        }
+
+        // For Reels, return empty without failing yet so MediaProbeCoordinator runs yt-dlp + headless WebView!
+        if (isReel) {
+            return ImageExtractionResult(
+                title = ssrResult?.title ?: embedResult?.title,
+                uploader = ssrResult?.uploader ?: embedResult?.uploader,
+            )
         }
 
         val hint = if (cookie.isNullOrBlank()) {
@@ -219,6 +288,236 @@ class ImageExtractor(
             "instagram session may have expired — tap ⟳ engine → refresh ig"
         }
         return ImageExtractionResult(authHint = hint)
+    }
+
+    private fun extractInstagramStory(storyRef: InstagramStoryRef, cookie: String?): ImageExtractionResult {
+        // 1. Direct media info by storyId (fast, exact single video or image story!)
+        if (!storyRef.storyId.isNullOrBlank()) {
+            val direct = tryInstagramV1MediaInfo(storyRef.storyId, cookie, isStory = true)
+            if (direct != null && (direct.directVideos.isNotEmpty() || direct.images.isNotEmpty())) {
+                return direct
+            }
+        }
+
+        // 2. Fetch user's active stories reel via web_profile_info -> feed/reels_media
+        val feedResult = tryInstagramStoriesFeed(storyRef, cookie)
+        if (feedResult != null && (feedResult.directVideos.isNotEmpty() || feedResult.images.isNotEmpty())) {
+            return feedResult
+        }
+
+        val hint = if (cookie.isNullOrBlank()) {
+            "instagram stories require a local session — tap ▸ sign in ig"
+        } else {
+            "could not load story (it may have expired after 24h or session expired) — tap ▸ sign in ig"
+        }
+        return ImageExtractionResult(authHint = hint)
+    }
+
+    private fun tryInstagramV1MediaInfo(
+        mediaId: String,
+        cookie: String?,
+        isStory: Boolean,
+    ): ImageExtractionResult? {
+        val csrf = extractCookieValue(cookie, "csrftoken")
+        val endpoints = listOf(
+            "https://www.instagram.com/api/v1/media/$mediaId/info/",
+            "https://i.instagram.com/api/v1/media/$mediaId/info/",
+        )
+        for (ep in endpoints) {
+            try {
+                val reqBuilder = Request.Builder()
+                    .url(ep)
+                    .header("User-Agent", DESKTOP_UA)
+                    .header("X-IG-App-ID", IG_APP_ID)
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .header("Accept", "application/json")
+                    .header("Referer", "https://www.instagram.com/")
+                if (!csrf.isNullOrBlank()) reqBuilder.header("X-CSRFToken", csrf)
+                if (!cookie.isNullOrBlank()) reqBuilder.header("Cookie", cookie)
+
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isBlank() || !body.trimStart().startsWith("{")) return@use
+                    val parsed = parseInstagramV1ItemsJson(body, isStory = isStory)
+                    if (parsed != null && (parsed.directVideos.isNotEmpty() || parsed.images.isNotEmpty())) {
+                        return parsed
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private fun tryInstagramStoriesFeed(
+        storyRef: InstagramStoryRef,
+        cookie: String?,
+    ): ImageExtractionResult? {
+        val csrf = extractCookieValue(cookie, "csrftoken")
+        try {
+            // Step 1: Resolve username -> numeric userId
+            val profileReq = Request.Builder()
+                .url("https://www.instagram.com/api/v1/users/web_profile_info/?username=${storyRef.username}")
+                .header("User-Agent", DESKTOP_UA)
+                .header("X-IG-App-ID", IG_APP_ID)
+                .header("Accept", "application/json")
+                .header("Referer", "https://www.instagram.com/${storyRef.username}/")
+                .apply {
+                    if (!csrf.isNullOrBlank()) header("X-CSRFToken", csrf)
+                    if (!cookie.isNullOrBlank()) header("Cookie", cookie)
+                }
+                .build()
+
+            val userId = client.newCall(profileReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                if (!body.trimStart().startsWith("{")) return@use null
+                val root = json.parseToJsonElement(body).asJsonObjectOrNull()
+                root?.get("data")?.asJsonObjectOrNull()
+                    ?.get("user")?.asJsonObjectOrNull()
+                    ?.get("id")?.asStringOrNull()
+            } ?: return null
+
+            // Step 2: Fetch active stories for userId
+            val reelReq = Request.Builder()
+                .url("https://www.instagram.com/api/v1/feed/reels_media/?reel_ids=$userId")
+                .header("User-Agent", DESKTOP_UA)
+                .header("X-IG-App-ID", IG_APP_ID)
+                .header("Accept", "application/json")
+                .header("Referer", "https://www.instagram.com/stories/${storyRef.username}/")
+                .apply {
+                    if (!csrf.isNullOrBlank()) header("X-CSRFToken", csrf)
+                    if (!cookie.isNullOrBlank()) header("Cookie", cookie)
+                }
+                .build()
+
+            client.newCall(reelReq).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string().orEmpty()
+                if (!body.trimStart().startsWith("{")) return null
+                return parseInstagramV1ItemsJson(
+                    body = body,
+                    isStory = true,
+                    filterStoryId = storyRef.storyId,
+                    fallbackUsername = storyRef.username,
+                )
+            }
+        } catch (_: Exception) {
+            return null
+        }
+    }
+
+    internal fun parseInstagramV1ItemsJson(
+        body: String,
+        isStory: Boolean,
+        filterStoryId: String? = null,
+        fallbackUsername: String? = null,
+    ): ImageExtractionResult? {
+        val root = json.parseToJsonElement(body).asJsonObjectOrNull() ?: return null
+
+        // Support both `/api/v1/media/{id}/info/` (`items[]`) and `/api/v1/feed/reels_media/` (`reels_media[0].items[]` / `reels.<uid>.items[]`)
+        val allItems: List<JsonObject> = when {
+            root["items"]?.asJsonArrayOrNull() != null ->
+                root["items"]!!.asJsonArrayOrNull()!!.mapNotNull { it.asJsonObjectOrNull() }
+            root["reels_media"]?.asJsonArrayOrNull() != null ->
+                root["reels_media"]!!.asJsonArrayOrNull()!!
+                    .flatMap { it.asJsonObjectOrNull()?.get("items")?.asJsonArrayOrNull().orEmpty() }
+                    .mapNotNull { it.asJsonObjectOrNull() }
+            root["reels"]?.asJsonObjectOrNull() != null ->
+                root["reels"]!!.asJsonObjectOrNull()!!.values
+                    .flatMap { it.asJsonObjectOrNull()?.get("items")?.asJsonArrayOrNull().orEmpty() }
+                    .mapNotNull { it.asJsonObjectOrNull() }
+            else -> emptyList()
+        }
+
+        if (allItems.isEmpty()) return null
+
+        val targetItems = if (!filterStoryId.isNullOrBlank()) {
+            allItems.filter { item ->
+                val pk = item["pk"]?.asStringOrNull()
+                val id = item["id"]?.asStringOrNull()
+                pk == filterStoryId || id == filterStoryId || id?.startsWith("${filterStoryId}_") == true
+            }.ifEmpty { allItems }
+        } else {
+            allItems
+        }
+
+        // If a single non-story item is a carousel, delegate to parseInstagramMediaTree
+        if (!isStory && targetItems.size == 1 && targetItems[0]["carousel_media"]?.asJsonArrayOrNull()?.isNotEmpty() == true) {
+            return parseInstagramMediaTree(targetItems[0], referer = "https://www.instagram.com/")
+        }
+
+        val images = mutableListOf<ExtractedImage>()
+        val videos = mutableListOf<DownloadChoice.DirectVideo>()
+        var username = fallbackUsername
+        var caption: String? = null
+
+        targetItems.forEachIndexed { idx, item ->
+            val slideNum = idx + 1
+            if (username.isNullOrBlank()) {
+                username = item["user"]?.asJsonObjectOrNull()?.get("username")?.asStringOrNull()
+            }
+            if (caption.isNullOrBlank()) {
+                caption = item["caption"]?.asJsonObjectOrNull()?.get("text")?.asStringOrNull()
+            }
+
+            val bestVid = item["video_versions"]?.asJsonArrayOrNull()
+                ?.mapNotNull { it.asJsonObjectOrNull() }
+                ?.maxByOrNull { (it["width"]?.asIntOrNull() ?: 0) * (it["height"]?.asIntOrNull() ?: 0) }
+            val vidUrl = bestVid?.get("url")?.asStringOrNull()
+
+            if (!vidUrl.isNullOrBlank()) {
+                val w = bestVid["width"]?.asIntOrNull()
+                val h = bestVid["height"]?.asIntOrNull()
+                val dim = if (w != null && h != null && w > 0 && h > 0) " · ${w}×${h}" else ""
+                val prefix = when {
+                    isStory && targetItems.size > 1 -> "story $slideNum/${targetItems.size} · mp4$dim"
+                    isStory -> "story video · mp4$dim"
+                    else -> "reel · mp4$dim"
+                }
+                videos.add(
+                    DownloadChoice.DirectVideo(
+                        label = prefix,
+                        url = vidUrl,
+                        ext = "mp4",
+                    ),
+                )
+            }
+
+            val bestImg = extractBestInstagramImage(item)
+            if (bestImg != null) {
+                // For pure video items (single reel or single video story), still keep cover in images
+                // only when it's an image story OR multi-story OR if no video was present
+                if (vidUrl.isNullOrBlank() || isStory) {
+                    images.add(
+                        ExtractedImage(
+                            url = bestImg.first,
+                            width = bestImg.second,
+                            height = bestImg.third,
+                            ext = guessExtFromUrl(bestImg.first),
+                            index = slideNum,
+                        ),
+                    )
+                }
+            }
+        }
+
+        if (images.isEmpty() && videos.isEmpty()) return null
+
+        val cleanTitle = caption?.lines()?.firstOrNull { it.isNotBlank() }?.trim()
+            ?: if (isStory) {
+                username?.let { "Instagram story by @$it" } ?: "Instagram story"
+            } else {
+                username?.let { "Instagram reel by @$it" } ?: "Instagram reel"
+            }
+
+        return ImageExtractionResult(
+            title = cleanTitle,
+            uploader = username?.let { if (it.startsWith("@")) it else "@$it" },
+            images = images,
+            directVideos = videos,
+        )
     }
 
     private fun tryInstagramGraphQl(shortcode: String, cookie: String?): ImageExtractionResult? {
@@ -263,7 +562,11 @@ class ImageExtractor(
         return null
     }
 
-    private fun tryInstagramEmbed(shortcode: String, cookie: String?): ImageExtractionResult? {
+    private fun tryInstagramEmbed(
+        shortcode: String,
+        cookie: String?,
+        expectVideo: Boolean = false,
+    ): ImageExtractionResult? {
         val embedUrl = "https://www.instagram.com/p/$shortcode/embed/captioned/"
         // Crucial: using a non-browser User-Agent (and NO instagram.com Referer) makes Instagram
         // serve the full server-rendered embed HTML + full carousel contextJSON anonymously!
@@ -271,13 +574,14 @@ class ImageExtractor(
             ?: fetchText(embedUrl, cookie = cookie, referer = null, userAgent = BOT_SSR_UA)
             ?: return null
 
-        return parseInstagramEmbedHtml(html, shortcode, embedUrl)
+        return parseInstagramEmbedHtml(html, shortcode, embedUrl, expectVideo = expectVideo)
     }
 
     internal fun parseInstagramEmbedHtml(
         html: String,
         shortcode: String,
         embedUrl: String,
+        expectVideo: Boolean = false,
     ): ImageExtractionResult? {
         // 1. Embedded JSON payload inside `contextJSON` (contains full multi-slide GraphSidecar
         //    carousels with display_resources + video_url) or `window.__additionalDataLoaded`
@@ -286,11 +590,19 @@ class ImageExtractor(
             try {
                 val root = json.parseToJsonElement(raw)
                 val parsed = parseInstagramMediaTree(root, referer = embedUrl)
-                if (parsed != null && (parsed.images.isNotEmpty() || parsed.directVideos.isNotEmpty())) {
+                if (parsed != null && (parsed.directVideos.isNotEmpty() || (!expectVideo && parsed.images.isNotEmpty()))) {
                     return parsed
                 }
             } catch (_: Exception) {
             }
+        }
+
+        // Never return a Reel's play-button poster image as if it were the video itself!
+        val looksLikeVideoEmbed = expectVideo ||
+            html.contains("""data-media-type="GraphVideo"""", ignoreCase = true) ||
+            html.contains("WatchOnInstagram", ignoreCase = true)
+        if (looksLikeVideoEmbed) {
+            return null
         }
 
         // 2. Server-rendered single photo (`<img class="EmbeddedMediaImage" ... src="...">`)
@@ -334,20 +646,28 @@ class ImageExtractor(
         return null
     }
 
-    private fun tryInstagramSsrPage(shortcode: String, cookie: String?): ImageExtractionResult? {
-        val postUrl = "https://www.instagram.com/p/$shortcode/"
+    private fun tryInstagramSsrPage(
+        shortcode: String,
+        cookie: String?,
+        expectVideo: Boolean = false,
+    ): ImageExtractionResult? {
+        val postUrl = if (expectVideo) {
+            "https://www.instagram.com/reel/$shortcode/"
+        } else {
+            "https://www.instagram.com/p/$shortcode/"
+        }
         val html = fetchText(postUrl, cookie = cookie, userAgent = BOT_SSR_UA) ?: return null
 
         val scriptRegex = Regex("""<script[^>]*type="application/json"[^>]*>(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
         for (match in scriptRegex.findAll(html)) {
             val raw = match.groupValues[1]
-            if (!raw.contains("shortcode_media") && !raw.contains("carousel_media") && !raw.contains("image_versions2")) {
+            if (!raw.contains("shortcode_media") && !raw.contains("carousel_media") && !raw.contains("image_versions2") && !raw.contains("video_versions")) {
                 continue
             }
             try {
                 val root = json.parseToJsonElement(raw)
                 val parsed = parseInstagramMediaTree(root, referer = postUrl)
-                if (parsed != null && (parsed.images.isNotEmpty() || parsed.directVideos.isNotEmpty())) {
+                if (parsed != null && (parsed.directVideos.isNotEmpty() || (!expectVideo && parsed.images.isNotEmpty()))) {
                     return parsed
                 }
             } catch (_: Exception) {
@@ -359,9 +679,13 @@ class ImageExtractor(
         val ogVideo = extractMetaContent(html, "og:video:secure_url")
             ?: extractMetaContent(html, "og:video")
         val directVideos = if (!ogVideo.isNullOrBlank()) {
-            listOf(DownloadChoice.DirectVideo(label = "video · mp4", url = ogVideo, ext = "mp4"))
+            listOf(DownloadChoice.DirectVideo(label = "reel · mp4", url = ogVideo, ext = "mp4"))
         } else {
             emptyList()
+        }
+        // For Reels: do NOT return og:image thumbnail when og:video is absent!
+        if (expectVideo && directVideos.isEmpty()) {
+            return ImageExtractionResult(title = og.title)
         }
         return og.copy(directVideos = directVideos)
             .takeIf { it.images.isNotEmpty() || it.directVideos.isNotEmpty() }

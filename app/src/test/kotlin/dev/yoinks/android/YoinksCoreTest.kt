@@ -3,6 +3,7 @@ package dev.yoinks.android
 import dev.yoinks.android.core.DownloadChoice
 import dev.yoinks.android.core.ExtractedImage
 import dev.yoinks.android.core.ImageExtractor
+import dev.yoinks.android.core.InstagramWebExtractor
 import dev.yoinks.android.core.MediaProbeCoordinator
 import dev.yoinks.android.core.YtDlpEngine
 import dev.yoinks.android.core.YtDlpRawFormat
@@ -230,5 +231,82 @@ class YoinksCoreTest {
         assertEquals(1, synParsed!!.gifs.size)
         assertEquals("https://video.twimg.com/tweet_video/xyz.mp4", synParsed.gifs[0].mp4Url)
         assertEquals("320×240", synParsed.gifs[0].dimensionsLabel)
+    }
+
+    @Test
+    fun instagramStoryParsingAndVideoAndImageExtraction() {
+        val extractor = ImageExtractor()
+        val ref1 = extractor.extractInstagramStoryRef(
+            "https://www.instagram.com/stories/control_garage/4045048566873055087?utm_source=ig_story_item_share",
+        )
+        assertNotNull(ref1)
+        assertEquals("control_garage", ref1!!.username)
+        assertEquals("4045048566873055087", ref1.storyId)
+
+        assertEquals(4043566588222972029L, extractor.shortcodeToMediaId("DgdomNkqyB9"))
+        assertTrue(extractor.isInstagramReelUrl("https://www.instagram.com/reel/DgdomNkqyB9/?jplx=xyz"))
+
+        // Reels must NEVER fall back to an EmbeddedMediaImage poster thumbnail
+        val videoEmbedHtml = """
+            <div data-media-type="GraphVideo">
+              <img class="EmbeddedMediaImage" src="https://cdn.example.com/thumb.jpg" />
+            </div>
+        """.trimIndent()
+        assertEquals(
+            null,
+            extractor.parseInstagramEmbedHtml(videoEmbedHtml, "DgdomNkqyB9", "https://www.instagram.com/p/DgdomNkqyB9/embed/captioned/", expectVideo = true),
+        )
+
+        // Story v1 JSON with both video story and image story, filtered by storyId
+        val storiesJson = """
+            {
+              "reels_media": [
+                {
+                  "items": [
+                    {
+                      "pk": "4045048566873055087",
+                      "user": { "username": "control_garage" },
+                      "video_versions": [
+                        { "width": 720, "height": 1280, "url": "https://cdn.example.com/story_vid.mp4" }
+                      ],
+                      "image_versions2": {
+                        "candidates": [
+                          { "width": 720, "height": 1280, "url": "https://cdn.example.com/story_vid_cover.jpg" }
+                        ]
+                      }
+                    },
+                    {
+                      "pk": "4045328611392561762",
+                      "user": { "username": "control_garage" },
+                      "image_versions2": {
+                        "candidates": [
+                          { "width": 1080, "height": 1920, "url": "https://cdn.example.com/story_img.jpg" }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val vidStory = extractor.parseInstagramV1ItemsJson(storiesJson, isStory = true, filterStoryId = "4045048566873055087")
+        assertNotNull(vidStory)
+        assertEquals("@control_garage", vidStory!!.uploader)
+        assertEquals(1, vidStory.directVideos.size)
+        assertEquals("https://cdn.example.com/story_vid.mp4", vidStory.directVideos[0].url)
+        assertEquals("story video · mp4 · 720×1280", vidStory.directVideos[0].label)
+
+        val imgStory = extractor.parseInstagramV1ItemsJson(storiesJson, isStory = true, filterStoryId = "4045328611392561762")
+        assertNotNull(imgStory)
+        assertEquals(0, imgStory!!.directVideos.size)
+        assertEquals(1, imgStory.images.size)
+        assertEquals("https://cdn.example.com/story_img.jpg", imgStory.images[0].url)
+        assertEquals("1080×1920", imgStory.images[0].dimensionsLabel)
+
+        assertEquals(
+            "https://scontent.cdninstagram.com/v/video.mp4?foo=1",
+            InstagramWebExtractor.stripByteRangeParams("https://scontent.cdninstagram.com/v/video.mp4?foo=1&bytestart=0&byteend=65535"),
+        )
     }
 }

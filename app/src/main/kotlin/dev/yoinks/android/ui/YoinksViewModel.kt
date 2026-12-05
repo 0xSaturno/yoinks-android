@@ -10,6 +10,7 @@ import dev.yoinks.android.core.DownloadProgress
 import dev.yoinks.android.core.GifConverter
 import dev.yoinks.android.core.HistoryStore
 import dev.yoinks.android.core.ImageExtractor
+import dev.yoinks.android.core.InstagramWebExtractor
 import dev.yoinks.android.core.MediaInfo
 import dev.yoinks.android.core.MediaProbeCoordinator
 import dev.yoinks.android.core.MediaStorage
@@ -68,12 +69,14 @@ class YoinksViewModel(application: Application) : AndroidViewModel(application) 
     private val historyStore = HistoryStore(application)
     private val ytDlpEngine = YtDlpEngine(application)
     private val imageExtractor = ImageExtractor()
+    private val instagramWebExtractor = InstagramWebExtractor(application)
     private val gifConverter = GifConverter(application)
     private val mediaStorage = MediaStorage(application)
     private val coordinator = MediaProbeCoordinator(
         context = application,
         ytDlpEngine = ytDlpEngine,
         imageExtractor = imageExtractor,
+        instagramWebExtractor = instagramWebExtractor,
         gifConverter = gifConverter,
         historyStore = historyStore,
         mediaStorage = mediaStorage,

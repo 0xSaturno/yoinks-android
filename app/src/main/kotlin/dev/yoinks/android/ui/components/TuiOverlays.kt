@@ -1,8 +1,12 @@
 package dev.yoinks.android.ui.components
 
 import android.annotation.SuppressLint
+import android.graphics.Color as AndroidColor
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,6 +30,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +48,7 @@ import androidx.compose.ui.window.DialogProperties
 import dev.yoinks.android.core.detectPlatform
 import dev.yoinks.android.ui.theme.LocalYoinksPalette
 import dev.yoinks.android.ui.theme.YoinksMonoFamily
+import kotlinx.coroutines.delay
 
 @Composable
 fun HistoryDialog(
@@ -261,14 +268,32 @@ fun InstagramLoginDialog(
     var statusText by remember { mutableStateOf("sign in to instagram, then tap save") }
     var detectedSession by remember { mutableStateOf(false) }
 
+    // Poll CookieManager since Instagram login is a React SPA and doesn't always fire onPageFinished
+    LaunchedEffect(Unit) {
+        while (!detectedSession) {
+            delay(1500L)
+            val raw = CookieManager.getInstance()
+                .getCookie("https://www.instagram.com")
+                .orEmpty()
+            if (raw.contains("sessionid=")) {
+                detectedSession = true
+                statusText = "✓ session detected — tap save"
+            }
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.84f)
+                .fillMaxHeight(0.86f)
+                .imePadding()
                 .clip(RoundedCornerShape(8.dp))
                 .background(palette.background)
                 .border(1.dp, palette.border, RoundedCornerShape(8.dp))
@@ -324,16 +349,37 @@ fun InstagramLoginDialog(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
-                        CookieManager.getInstance().setAcceptCookie(true)
+                        val cm = CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
                         WebView(context).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                            setBackgroundColor(AndroidColor.WHITE)
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                javaScriptCanOpenWindowsAutomatically = true
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                // Strip Android WebView `; wv)` token so Instagram renders its web login cleanly
+                                userAgentString =
+                                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                            }
+                            cm.setAcceptThirdPartyCookies(this, true)
+                            webChromeClient = WebChromeClient()
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?,
-                                ): Boolean = false
+                                ): Boolean {
+                                    val scheme = request?.url?.scheme?.lowercase() ?: return false
+                                    // Block instagram:// and intent:// app-switch redirects that leave WebView blank
+                                    return scheme != "http" && scheme != "https"
+                                }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
@@ -348,6 +394,10 @@ fun InstagramLoginDialog(
                             }
                             loadUrl("https://www.instagram.com/accounts/login/")
                         }
+                    },
+                    onRelease = { webView ->
+                        webView.stopLoading()
+                        webView.destroy()
                     },
                 )
             }

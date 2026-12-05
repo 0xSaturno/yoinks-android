@@ -21,6 +21,7 @@ class MediaProbeCoordinator(
     private val context: Context,
     private val ytDlpEngine: YtDlpEngine,
     private val imageExtractor: ImageExtractor,
+    private val instagramWebExtractor: InstagramWebExtractor,
     private val gifConverter: GifConverter,
     private val historyStore: HistoryStore,
     private val mediaStorage: MediaStorage,
@@ -29,6 +30,7 @@ class MediaProbeCoordinator(
     fun cancelActive() {
         ytDlpEngine.cancelActive()
         imageExtractor.cancelActive()
+        instagramWebExtractor.cancelActive()
         gifConverter.cancelActive()
     }
 
@@ -74,19 +76,33 @@ class MediaProbeCoordinator(
 
         coroutineContext.ensureActive()
 
+        val isInstagramStory = platform.key == "instagram" &&
+            imageExtractor.extractInstagramStoryRef(url) != null
+        val isInstagramReel = platform.key == "instagram" &&
+            imageExtractor.isInstagramReelUrl(url)
+
         // Decide whether to probe with yt-dlp:
         // - Always for non-photo platforms (YouTube, TikTok, Vimeo, Twitch, etc.)
-        // - For photo platforms: skip yt-dlp if we ALREADY got a clean Instagram photo-only post/carousel
-        //   with no video slides (makes Instagram photo downloads feel instant, like SnapInsta!),
-        //   UNLESS it's a /reel/ or /tv/ or has video slides or imageResult found nothing.
+        // - For Instagram: skip yt-dlp if we ALREADY got a clean photo-only post/carousel
+        //   or a Story with video/images via the v1 API (fast!), or a Reel that already found directVideos.
         val isExplicitInstagramPhotoPost = platform.key == "instagram" &&
-            !url.contains("/reel", ignoreCase = true) &&
-            !url.contains("/tv/", ignoreCase = true) &&
+            !isInstagramReel &&
+            !isInstagramStory &&
             imageResult != null &&
             imageResult.images.isNotEmpty() &&
             imageResult.directVideos.isEmpty()
 
+        val hasStoryMedia = isInstagramStory &&
+            imageResult != null &&
+            (imageResult.directVideos.isNotEmpty() || imageResult.images.isNotEmpty())
+
+        val hasReelDirectVideo = isInstagramReel &&
+            imageResult?.directVideos?.isNotEmpty() == true
+
         val shouldRunYtDlp = !isExplicitInstagramPhotoPost &&
+            !hasStoryMedia &&
+            !hasReelDirectVideo &&
+            !(isInstagramStory && igCookieFile == null) &&
             !(platform.key == "reddit" && imageResult?.images?.isNotEmpty() == true) &&
             !(platform.key == "x" && (imageResult?.images?.isNotEmpty() == true || imageResult?.gifs?.isNotEmpty() == true))
 
@@ -96,6 +112,28 @@ class MediaProbeCoordinator(
                 ytResult = ytDlpEngine.probe(url, igCookieFile)
             } catch (e: Exception) {
                 ytError = e
+            }
+        }
+
+        coroutineContext.ensureActive()
+
+        // Headless Chromium WebView fallback for Instagram Reels (and logged-in Stories)
+        // when embed & yt-dlp couldn't extract the video URL directly.
+        if ((isInstagramReel || (isInstagramStory && !igCookie.isNullOrBlank())) &&
+            ytResult == null &&
+            imageResult?.directVideos.isNullOrEmpty()
+        ) {
+            onStatus(if (isInstagramStory) "loading story media…" else "loading reel video…")
+            val webResult = try {
+                instagramWebExtractor.extractReelOrStory(url, cookieHeader = igCookie)
+            } catch (_: Exception) {
+                null
+            }
+            if (webResult != null && (webResult.directVideos.isNotEmpty() || webResult.images.isNotEmpty())) {
+                imageResult = webResult.copy(
+                    title = webResult.title ?: imageResult?.title,
+                    uploader = webResult.uploader ?: imageResult?.uploader,
+                )
             }
         }
 
@@ -154,8 +192,20 @@ class MediaProbeCoordinator(
             if (directVideos.isNotEmpty()) {
                 mergedChoices.addAll(directVideos)
             }
-            if (extractedImages.isNotEmpty()) {
-                mergedChoices.addAll(buildImageChoices(extractedImages))
+            // For a Reel with no video found, never pretend a bare thumbnail is the video download!
+            val allowImages = !isInstagramReel || directVideos.isNotEmpty()
+            if (allowImages && extractedImages.isNotEmpty()) {
+                if (directVideos.isNotEmpty() && extractedImages.size == 1) {
+                    val cover = extractedImages.first()
+                    mergedChoices.add(
+                        DownloadChoice.SingleImage(
+                            label = "cover image · ${cover.ext}",
+                            image = cover,
+                        ),
+                    )
+                } else {
+                    mergedChoices.addAll(buildImageChoices(extractedImages))
+                }
             }
         }
 
@@ -163,6 +213,8 @@ class MediaProbeCoordinator(
             val hint = imageResult?.authHint
             val message = when {
                 !hint.isNullOrBlank() -> hint
+                isInstagramReel && igCookie.isNullOrBlank() ->
+                    "could not extract reel video anonymously — tap ▸ sign in ig to connect a local session"
                 ytError != null -> ytError.message ?: "Could not extract media from this link."
                 else -> "No downloadable video or image found at that link."
             }
