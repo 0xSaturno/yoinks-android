@@ -251,17 +251,15 @@ class ImageExtractor(
             }
         }
 
-        // Strategy 2: Server-rendered Embed Captioned page (works 100% anonymously for
-        // single photos, full multi-slide carousels via contextJSON, and video slides!)
-        // For Reels: ONLY accept if an actual video URL was found — never return a play-button thumbnail!
-        val embedResult = tryInstagramEmbed(shortcode, cookie, expectVideo = isReel)
+        // Strategy 2: Server-rendered Embed Captioned page — ALWAYS cookieless so an expired
+        // or challenged Instagram session never triggers ERR_TOO_MANY_REDIRECTS!
+        val embedResult = tryInstagramEmbed(shortcode, expectVideo = isReel)
         if (embedResult != null && (embedResult.directVideos.isNotEmpty() || (!isReel && embedResult.images.isNotEmpty()))) {
             return embedResult
         }
 
-        // Strategy 3: Bot SSR page fetch (returns og:image, og:video, og:title anonymously)
-        // For Reels: only accept if an actual video (`directVideos`) was found!
-        val ssrResult = tryInstagramSsrPage(shortcode, cookie, expectVideo = isReel)
+        // Strategy 3: Bot SSR page fetch — also strictly cookieless!
+        val ssrResult = tryInstagramSsrPage(shortcode, expectVideo = isReel)
         if (ssrResult != null && (ssrResult.directVideos.isNotEmpty() || (!isReel && ssrResult.images.isNotEmpty()))) {
             return ssrResult
         }
@@ -564,14 +562,14 @@ class ImageExtractor(
 
     private fun tryInstagramEmbed(
         shortcode: String,
-        cookie: String?,
         expectVideo: Boolean = false,
     ): ImageExtractionResult? {
         val embedUrl = "https://www.instagram.com/p/$shortcode/embed/captioned/"
-        // Crucial: using a non-browser User-Agent (and NO instagram.com Referer) makes Instagram
-        // serve the full server-rendered embed HTML + full carousel contextJSON anonymously!
-        val html = fetchText(embedUrl, cookie = cookie, referer = null, userAgent = EMBED_UA)
-            ?: fetchText(embedUrl, cookie = cookie, referer = null, userAgent = BOT_SSR_UA)
+        // Strictly cookieless + non-browser User-Agent (and NO instagram.com Referer)
+        // so Instagram serves the full server-rendered embed HTML + carousel contextJSON
+        // without ever hitting a session redirect loop.
+        val html = fetchText(embedUrl, cookie = null, referer = null, userAgent = EMBED_UA)
+            ?: fetchText(embedUrl, cookie = null, referer = null, userAgent = BOT_SSR_UA)
             ?: return null
 
         return parseInstagramEmbedHtml(html, shortcode, embedUrl, expectVideo = expectVideo)
@@ -648,7 +646,6 @@ class ImageExtractor(
 
     private fun tryInstagramSsrPage(
         shortcode: String,
-        cookie: String?,
         expectVideo: Boolean = false,
     ): ImageExtractionResult? {
         val postUrl = if (expectVideo) {
@@ -656,7 +653,7 @@ class ImageExtractor(
         } else {
             "https://www.instagram.com/p/$shortcode/"
         }
-        val html = fetchText(postUrl, cookie = cookie, userAgent = BOT_SSR_UA) ?: return null
+        val html = fetchText(postUrl, cookie = null, userAgent = BOT_SSR_UA) ?: return null
 
         val scriptRegex = Regex("""<script[^>]*type="application/json"[^>]*>(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
         for (match in scriptRegex.findAll(html)) {

@@ -111,7 +111,17 @@ class MediaProbeCoordinator(
             try {
                 ytResult = ytDlpEngine.probe(url, igCookieFile)
             } catch (e: Exception) {
-                ytError = e
+                // If an expired/challenged Instagram cookie caused yt-dlp to fail (e.g. redirect loop),
+                // retry cleanly without cookies before giving up.
+                if (igCookieFile != null) {
+                    try {
+                        ytResult = ytDlpEngine.probe(url, cookieFile = null)
+                    } catch (anonErr: Exception) {
+                        ytError = anonErr
+                    }
+                } else {
+                    ytError = e
+                }
             }
         }
 
@@ -125,7 +135,14 @@ class MediaProbeCoordinator(
         ) {
             onStatus(if (isInstagramStory) "loading story media…" else "loading reel video…")
             val webResult = try {
-                instagramWebExtractor.extractReelOrStory(url, cookieHeader = igCookie)
+                // For public Reels, run cookieless first so a stale session never triggers ERR_TOO_MANY_REDIRECTS
+                val webCookie = if (isInstagramStory) igCookie else null
+                instagramWebExtractor.extractReelOrStory(url, cookieHeader = webCookie)
+                    ?: if (isInstagramReel && !igCookie.isNullOrBlank()) {
+                        instagramWebExtractor.extractReelOrStory(url, cookieHeader = igCookie)
+                    } else {
+                        null
+                    }
             } catch (_: Exception) {
                 null
             }

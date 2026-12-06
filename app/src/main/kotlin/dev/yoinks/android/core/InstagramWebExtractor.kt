@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -64,13 +65,19 @@ class InstagramWebExtractor(private val context: Context) {
             }
         }
 
-        // Sync any locally saved Instagram cookies into WebView's CookieManager
+        // Sync cookies intentionally: if cookieHeader is null (anonymous Reel mode), clear any
+        // stale Instagram cookies in WebView's CookieManager so we never hit ERR_TOO_MANY_REDIRECTS!
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
         if (!cookieHeader.isNullOrBlank()) {
             cookieHeader.split(";").map { it.trim() }.filter { it.contains("=") }.forEach { pair ->
                 cm.setCookie("https://www.instagram.com", pair)
             }
+            cm.flush()
+        } else {
+            val cleared = CompletableDeferred<Unit>()
+            cm.removeAllCookies { cleared.complete(Unit) }
+            withTimeoutOrNull(1000L) { cleared.await() }
             cm.flush()
         }
 
@@ -168,6 +175,17 @@ class InstagramWebExtractor(private val context: Context) {
                         }
                     }
                     return null
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?,
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true && error?.errorCode == ERROR_REDIRECT_LOOP) {
+                        completeOnce(null)
+                    }
                 }
 
                 override fun onPageFinished(view: WebView?, loadedUrl: String?) {

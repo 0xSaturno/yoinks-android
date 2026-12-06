@@ -5,6 +5,7 @@ import android.graphics.Color as AndroidColor
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -371,6 +372,7 @@ fun InstagramLoginDialog(
                             }
                             cm.setAcceptThirdPartyCookies(this, true)
                             webChromeClient = WebChromeClient()
+                            var retriedRedirect = false
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
@@ -379,6 +381,26 @@ fun InstagramLoginDialog(
                                     val scheme = request?.url?.scheme?.lowercase() ?: return false
                                     // Block instagram:// and intent:// app-switch redirects that leave WebView blank
                                     return scheme != "http" && scheme != "https"
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?,
+                                ) {
+                                    super.onReceivedError(view, request, error)
+                                    if (request?.isForMainFrame == true &&
+                                        error?.errorCode == ERROR_REDIRECT_LOOP &&
+                                        !retriedRedirect
+                                    ) {
+                                        retriedRedirect = true
+                                        statusText = "clearing stale cookies & reloading…"
+                                        CookieManager.getInstance().removeAllCookies {
+                                            CookieManager.getInstance().flush()
+                                            view?.clearCache(true)
+                                            view?.loadUrl("https://www.instagram.com/accounts/login/")
+                                        }
+                                    }
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -392,7 +414,13 @@ fun InstagramLoginDialog(
                                     }
                                 }
                             }
-                            loadUrl("https://www.instagram.com/accounts/login/")
+                            // Always clear stale cookies before opening /accounts/login/ to prevent
+                            // ERR_TOO_MANY_REDIRECTS loops from expired/challenged sessions
+                            cm.removeAllCookies {
+                                cm.flush()
+                                clearCache(true)
+                                loadUrl("https://www.instagram.com/accounts/login/")
+                            }
                         }
                     },
                     onRelease = { webView ->
